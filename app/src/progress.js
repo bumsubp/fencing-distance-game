@@ -1,8 +1,31 @@
 // Stars, unlocks and best scores. Pure functions over settings and result records.
 
-export const LAST_STAGE = 5;
+import { DRILLS } from './drills.js';
 
-const isCorrect = (r) => (r.mode === 'defense' ? r.result === 'ontime' : r.choice != null && r.choice === r.correct);
+/** Two independent unlock tracks: distance stages 1-5, connection drills 6-8. */
+export const TRACKS = [[1, 2, 3, 4, 5], DRILLS.map((d) => d.stage)];
+export const ALL_STAGES = TRACKS.flat();
+export const MAX_STAGE = Math.max(...ALL_STAGES);
+
+const trackOf = (stage) => TRACKS.find((t) => t.includes(stage));
+
+/** The stage after this one in its own track, or null at the end of the track. */
+export const nextInTrack = (stage) => {
+  const t = trackOf(stage);
+  return t && t.includes(stage + 1) ? stage + 1 : null;
+};
+
+/** Stage 1 is always open; every other track's first stage is open unless the parent locked it. */
+export function isOpen(settings, stage) {
+  if (stage === 1) return true;
+  if (TRACKS.some((t, i) => i > 0 && t[0] === stage)) return !settings.parentLocks[stage];
+  return settings.unlocked.includes(stage);
+}
+
+const isCorrect = (r) => {
+  if (r.mode === 'drill') return r.ok === true;
+  return r.mode === 'defense' ? r.result === 'ontime' : r.choice != null && r.choice === r.correct;
+};
 
 /** A correct answer is worth 1, or 0.5 when the player used "재보기" (measure) that round. */
 export const scoreOf = (r) => (isCorrect(r) ? (r.measured ? 0.5 : 1) : 0);
@@ -19,8 +42,8 @@ export const starsFor = (sessionRecords) => starsForCount(countCorrect(sessionRe
 export function nextUnlocks(settings, sessionRecords) {
   const next = { ...settings, unlocked: [...settings.unlocked] };
   if (!sessionRecords.length || countCorrect(sessionRecords) < 8) return next;
-  const target = sessionRecords[0].stage + 1;
-  if (target > LAST_STAGE || settings.parentLocks[target] || next.unlocked.includes(target)) return next;
+  const target = nextInTrack(sessionRecords[0].stage);
+  if (target == null || settings.parentLocks[target] || next.unlocked.includes(target)) return next;
   next.unlocked.push(target);
   next.unlocked.sort((a, b) => a - b);
   return next;

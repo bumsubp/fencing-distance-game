@@ -4,6 +4,7 @@ import { frameAt, defenseHint, distanceGuide, READY_MS, ROUNDS, MAX_STEPS } from
 import { drawSide, fitView, sideLayout, TORSO_HALF } from './side.js';
 import { fencerScale } from './fencer.js';
 import { drawPov } from './pov.js';
+import { drawDrill } from './drill.js';
 import { drawLamps, drawBanner } from './hud.js';
 import { hitFx } from './fx.js';
 import { judgeAttack } from '../judge.js';
@@ -78,6 +79,19 @@ function drawRoundAndTimer(ctx, state, t) {
   ctx.restore();
 }
 
+/** Drill stages: first-person parry/riposte view, lamps, banner, cue. */
+function drawDrillScene(ctx, state, f, t) {
+  const { tipPx } = drawDrill(ctx, state, f);
+  if (f.red) hitFx(ctx, tipPx, f.contactAge);
+  drawLamps(ctx, { red: f.red, green: !!f.green, nickname: state.nickname });
+  const cue = state.drillDef?.cue;
+  if (f.banner) drawBanner(ctx, f.banner);
+  else if (state.phase === 'ready' && state.readyAt !== null && t - state.readyAt < READY_MS) drawCue(ctx, cue ?? '준비…');
+  else if (state.phase === 'decide') drawCue(ctx, cue ?? '막고 찌르기!');
+  drawRoundAndTimer(ctx, state, t);
+  return f;
+}
+
 /** Draw the playing field for state at time t (same clock as tick). Returns frameAt's result. */
 export function drawScene(ctx, state, t) {
   if (!state.rig) {
@@ -85,6 +99,7 @@ export function drawScene(ctx, state, t) {
     return null;
   }
   const f = frameAt(state, t);
+  if (state.cfg.mode === 'drill') return drawDrillScene(ctx, state, f, t);
   const defense = state.cfg.mode === 'defense';
   if (f.coachLunge) f.coachShift = coachLungeShift(state, f);
   const base = {

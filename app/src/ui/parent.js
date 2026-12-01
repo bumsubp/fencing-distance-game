@@ -1,9 +1,9 @@
 // Parent screen: nickname, height, distances, stage locks, weakness summary, export.
 // All saving goes through store.saveSettings (it validates and returns a Korean error message).
 
-import { setLock } from '../progress.js';
-import { confusionLines } from '../store.js';
-import { MODE_LABELS } from './menu.js';
+import { setLock, isOpen, ALL_STAGES } from '../progress.js';
+import { confusionLines, drillTrendLines } from '../store.js';
+import { stageLabel } from './menu.js';
 
 const el = (tag, cls, text) => {
   const e = document.createElement(tag);
@@ -62,17 +62,19 @@ export function createParent({ root, store, onClose }) {
     const locks = el('div', 'locks');
     const renderLocks = () => {
       locks.replaceChildren();
-      for (let stage = 2; stage <= 5; stage++) {
-        const isOpen = draft.unlocked.includes(stage);
-        const b = el('button', isOpen ? 'toggle on' : 'toggle', `${stage}단계 ${MODE_LABELS[stage]}: ${isOpen ? '열림' : '잠김'}`);
+      for (const stage of ALL_STAGES.filter((n) => n !== 1)) {
+        const open = isOpen(draft, stage);
+        const b = el('button', open ? 'toggle on' : 'toggle', `${stage}단계 ${stageLabel(stage)}: ${open ? '열림' : '잠김'}`);
         b.type = 'button';
-        b.addEventListener('click', () => { draft = setLock(draft, stage, isOpen); renderLocks(); });
+        b.addEventListener('click', () => { draft = setLock(draft, stage, open); renderLocks(); });
         locks.append(b);
       }
     };
     renderLocks();
 
     const weak = el('pre', 'weak', confusionLines(store.results(), draft.distances).join('\n'));
+
+    const trend = el('pre', 'weak', drillTrendLines(store.results()).join('\n'));
 
     const save = el('button', 'primary', '저장');
     save.type = 'button';
@@ -114,6 +116,8 @@ export function createParent({ root, store, onClose }) {
       locks,
       el('h3', null, '약점 요약'),
       weak,
+      el('h3', null, '막고 찌르기 연결 시간'),
+      trend,
       row,
     );
     root.replaceChildren(card);

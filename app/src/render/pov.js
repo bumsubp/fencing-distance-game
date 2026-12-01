@@ -47,7 +47,8 @@ const deg = (r) => (r * 180) / Math.PI;
  * centerLine (measured cm from the player's front toe at the round's start, optional) places the
  * piste lines; they stay fixed on the floor while the player moves. markTip (measure) drops a
  * plumb line from the blade tip to a ring on the floor, to read against the coach's front foot.
- * Returns {coachPx, tipPx, bendDeg}; lamps, banner and hit rays are drawn by the caller.
+ * coachAim [X, Y, Z] (eye space, default COACH_AIM) and guard [GX, GY] (default [40, 70]) steer the
+ * two blades (drills). Returns {coachPx, tipPx, bendDeg, coachTipPx, guardPx}; lamps, banner and hit rays are drawn by the caller.
  */
 export function drawPov(ctx, state) {
   const { rig, coachRig, distances, d, hit = null, choice = null } = state;
@@ -116,7 +117,7 @@ export function drawPov(ctx, state) {
   const zh = Math.max(30, zc - 0.8 * Math.max(0, cpx));
   const hs = [cx - fh[0] * sc, feetY - fh[1] * sc];
   const H3 = [((hs[0] - cx) * zh) / k, EYE_HEIGHT - ((hs[1] - hz) * zh) / k, zh];
-  const aim = COACH_AIM.map((v, i) => v - H3[i]);
+  const aim = (state.coachAim ?? COACH_AIM).map((v, i) => v - H3[i]);
   const al = Math.hypot(...aim);
   const coachLen = Math.min(coachRig.bladeLen - GUARD_OFFSET, (H3[2] - 25) / Math.max(1e-6, -aim[2] / al));
   const cTip3 = H3.map((v, i) => v + (aim[i] / al) * Math.max(0, coachLen));
@@ -124,7 +125,7 @@ export function drawPov(ctx, state) {
   // target: chest height, a little off the coach's leading glove
   const T3 = [TARGET_OFF, cp0.hip[1] + 0.6 * (cp0.neck[1] - cp0.hip[1]), g + EYE_OFFSET];
   // guard: fixed lateral/height (right hand, low), depth from the 3D guard-to-target distance
-  const GX = 40, GY = 70;
+  const [GX, GY] = state.guard ?? [40, 70];
   const touched = hit && (hit.result === 'touch' || hit.result === 'jam');
   const bladeLen = rig.bladeLen - GUARD_OFFSET;
   const dx = T3[0] - GX, dy = T3[1] - GY;
@@ -202,7 +203,7 @@ export function drawPov(ctx, state) {
   const bell = ctx.createRadialGradient(G[0], G[1], 1, G[0], G[1], 26 * gs);
   bell.addColorStop(0, '#f0f3f6'); bell.addColorStop(1, '#8a949e');
   ctx.fillStyle = bell; ctx.beginPath(); ctx.ellipse(G[0], G[1], 22 * gs, 16 * gs, -0.6, 0, Math.PI * 2); ctx.fill();
-  return { coachPx, tipPx: T, bendDeg };
+  return { coachPx, tipPx: T, bendDeg, coachTipPx: ct, guardPx: G };
 }
 
 /** The player's front (right) shoe, toe at the front-toe depth, seen from above. */

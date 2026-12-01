@@ -7,10 +7,11 @@
 // Defense stages (4-5) follow the coach's repositioning, then cycle: launch at the ideal time, 300 ms
 // early, late, a step in (coach scores).
 
-import { createGame, playerToeAt, ROUNDS } from './game.js';
+import { createGame, playerToeAt, ROUNDS, DRILL_KEYS } from './game.js';
 import { createInput } from './input.js';
 import { createStore } from './store.js';
 import { rng } from './coach.js';
+import { knownParries } from './drills.js';
 import { ACTIONS, correctAction, idealLaunchT } from './judge.js';
 import { BAND_COLORS } from './render/side.js';
 import { drawScene } from './render/scene.js';
@@ -47,6 +48,7 @@ function fitCanvas() {
 // pointerdown as activation, so pointerup and click unlock too.
 let audio = null;
 let beeped = -1; // round whose touch already beeped
+let clashSeen = 0; // clashes already clicked in the current drill round
 function unlockAudio() {
   try {
     if (!audio) audio = new (window.AudioContext || window.webkitAudioContext)();
@@ -54,6 +56,18 @@ function unlockAudio() {
   } catch { audio = null; }
 }
 for (const type of ['pointerdown', 'pointerup', 'click', 'keydown']) window.addEventListener(type, unlockAudio, true);
+
+/** "탁": a short quiet noise burst for each blade clash in a drill. */
+function clack() {
+  if (!audio) return;
+  const n = Math.round(audio.sampleRate * 0.04);
+  const buf = audio.createBuffer(1, n, audio.sampleRate), d = buf.getChannelData(0);
+  for (let i = 0; i < n; i++) d[i] = (Math.random() * 2 - 1) * (1 - i / n) ** 2;
+  const src = audio.createBufferSource(), gain = audio.createGain();
+  src.buffer = buf; gain.gain.value = 0.08;
+  src.connect(gain).connect(audio.destination);
+  src.start();
+}
 
 function beep() {
   if (!audio) return;
@@ -80,13 +94,22 @@ function startStage(stage) {
   }
   lastStage = stage;
   beeped = -1;
+  clashSeen = 0;
   // the menu / "다시" button that started the stage is hidden now but may keep focus, and Enter
   // (the attack key) would click it again and restart the session
   document.activeElement?.blur?.();
-  const defense = game.state.cfg.mode === 'defense';
+  const mode = game.state.cfg.mode;
   const pov = game.state.cfg.view === 'pov';
+  const drill = game.state.drillDef;
+  const shown = drill ? knownParries(drill) : null; // every parry the engine accepts in this stage
   for (const b of bar.querySelectorAll('button')) {
-    b.hidden = b.classList.contains('pov') ? defense || !pov : b.classList.contains('def') !== defense;
+    const c = b.classList;
+    if (mode === 'drill') {
+      const act = DRILL_KEYS[b.dataset.action];
+      b.hidden = !c.contains('drl') || (act !== 'riposte' && !shown.has(act));
+      c.toggle('hot', !b.hidden && !!drill.focus && act === drill.focus);
+    } else if (c.contains('drl')) b.hidden = true;
+    else b.hidden = c.contains('pov') ? mode === 'defense' || !pov : c.contains('def') !== (mode === 'defense');
   }
 }
 const menuUi = createMenu({ root: menu, onStart: startStage, onParent: openParent });
@@ -109,9 +132,12 @@ function syncScreens() {
   bar.hidden = phase === 'menu' || phase === 'summary';
   quit.hidden = bar.hidden;
   if (phase === 'summary') {
-    const { correct, total, measured, score } = game.state.summary;
+    const { correct, total, measured, score, conn } = game.state.summary;
     $('summary-title').textContent = score >= 8 ? '잘했어!' : score >= 5 ? '좋아, 한 번 더!' : '다시 해보자!';
-    $('summary-text').textContent = measured
+    const sec = (ms) => (ms / 1000).toFixed(2);
+    $('summary-text').textContent = game.state.cfg.mode === 'drill'
+      ? `${total}번 중 ${correct}번 성공!${conn ? `\n탁-쿡 평균 ${sec(conn.avgMs)}초 · 최고 ${sec(conn.bestMs)}초` : ''}`
+      : measured
       ? `${total}번 중 ${correct}번 맞았어! (재보기 ${measured}번 · ${score}점)`
       : `${total}번 중 ${correct}번 맞았어!`;
     $('summary-note').textContent = recordSession();
@@ -143,6 +169,10 @@ function frame(t) {
   syncScreens();
   fitCanvas();
   const f = drawScene(ctx, game.state, t);
+  if (f && f.clashes !== undefined) {
+    if (f.clashes > clashSeen) clack();
+    clashSeen = f.clashes;
+  }
   if (f && f.red && beeped !== game.state.round) { beeped = game.state.round; beep(); }
   return f;
 }
@@ -150,7 +180,7 @@ function frame(t) {
 if (q.get('autoplay') === '1') {
   autoplay(Number(q.get('stage') || 1), Number(q.get('at') || 4000));
 } else {
-  const input = createInput(window, { isBlocked: () => !parentRoot.hidden || portrait.matches });
+  const input = createInput(window, { isBlocked: () => !parentRoot.hidden || portrait.matches, isPlaying: () => menu.hidden });
   if (q.has('stage')) startStage(Number(q.get('stage')));
   if (location.hostname === 'localhost' && q.get('parent') === '1') {
     openParent();
@@ -217,6 +247,7 @@ function devTryParent() {
 function autoplay(stage, at) {
   startStage(stage);
   if (game.state.cfg?.mode === 'defense') { autoplayDefense(at); return; }
+  if (game.state.cfg?.mode === 'drill') { autoplayDrill(at); return; }
   const order = ACTIONS;
   let pressed = -1;
   for (let t = 0; t <= at; t += 16) {
@@ -266,6 +297,37 @@ function autoplayDefense(at) {
   const s = game.state, j = s.judgment;
   const sNow = s.startAt === null ? '-' : Math.round(at - s.startAt);
   showStill(at, `s=${sNow} t0=${Math.round(s.script.t0)} result=${j?.result ?? '-'} delta=${j?.deltaMs == null ? '-' : Math.round(j.deltaMs)}`);
+}
+
+/**
+ * Drill autoplay by round % 3: 0 = right parry 60 ms into the window, Enter 250 ms later;
+ * 1 = the other side's parry; 2 = the right parry 100 ms before the window. Stage 8 plays both exchanges.
+ */
+function autoplayDrill(at) {
+  const keyOf = (act) => Object.keys(DRILL_KEYS).find((k) => DRILL_KEYS[k] === act);
+  let done = '';
+  for (let t = 0; t <= at; t += 16) {
+    const s = game.state;
+    if (s.phase === 'decide' && s.startAt !== null && !s.drill.outcome) {
+      const R = s.drill, A = R.attack, kind = s.round % 3;
+      const id = `${s.round}:${R.attackIdx}:${R.phase}`;
+      if (done !== id) {
+        if (R.phase === 'parry') {
+          const ans = R.drill.steps[R.stepIdx].answer;
+          const act = kind === 1 ? ans[A.line === 'inside' ? 'outside' : 'inside'] : ans[A.line];
+          const when = s.startAt + (kind === 2 ? A.windowS - 100 : A.windowS + 60);
+          if (t >= when) { game.handle({ action: keyOf(act), t: when }); done = id; }
+        } else {
+          const when = s.startAt + R.parryS + 250;
+          if (t >= when) { game.handle({ action: 'attack', t: when }); done = id; }
+        }
+      }
+    }
+    game.tick(t);
+  }
+  const s = game.state, R = s.drill, o = R?.outcome;
+  const sNow = s.startAt === null ? '-' : Math.round(at - s.startAt);
+  showStill(at, `s=${sNow} window=${R ? Math.round(R.attack.windowS) : '-'} arrive=${R ? Math.round(R.attack.arriveS) : '-'} outcome=${o ? (o.ok ? 'ok' : o.fail) : '-'}`);
 }
 
 function showStill(at, info) {
