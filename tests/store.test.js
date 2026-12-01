@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { DEFAULTS, createStore } from '../app/src/store.js';
+import { DEFAULTS, createStore, drillTrendLines, FAIL_LABELS } from '../app/src/store.js';
 
 const mem = () => {
   const m = new Map();
@@ -192,4 +192,47 @@ test('confusionLines: counts, order, and empty case', async () => {
   assert.deepEqual(confusionLines(rs, DEFAULTS.distances), [
     '- 런지 거리를 익스텐션으로 고름 ×2', '- 런지 거리를 전진1+런지로 고름 ×1',
   ]);
+});
+
+test('saved progress from before drills still loads; unlocked range is 1..MAX_STAGE', () => {
+  const st = mem();
+  st.setItem('fencing.settings', JSON.stringify({ ...DEFAULTS, unlocked: [1, 2, 3] }));
+  assert.deepEqual(createStore(st).loadSettings().unlocked, [1, 2, 3]);
+  assert.equal(createStore(mem()).saveSettings({ ...DEFAULTS, unlocked: [1, 7] }).ok, true);
+  assert.equal(createStore(mem()).saveSettings({ ...DEFAULTS, unlocked: [1, 9] }).ok, false);
+  const st2 = mem();
+  st2.setItem('fencing.settings', JSON.stringify({ ...DEFAULTS, unlocked: [1, 9] }));
+  assert.deepEqual(createStore(st2).loadSettings().unlocked, DEFAULTS.unlocked);
+});
+
+test('drillTrendLines: newest session first, averages, no-conn and empty cases', () => {
+  const t26 = new Date(2026, 10, 26).getTime();
+  const t27 = new Date(2026, 10, 27).getTime();
+  const rec = (t, sid, ok, conn, stage = 6) => ({ t, sid, stage, mode: 'drill', ok, lines: 1, conn });
+  const res = [
+    rec(t26, 'a', true, [400, 300]), rec(t26 + 1, 'a', false, []),
+    rec(t27, 'b', true, [500]), rec(t27 + 1, 'b', false, []),
+  ];
+  assert.deepEqual(drillTrendLines(res), [
+    '- 11/27 6단계: 1/2, 평균 0.50초, 최고 0.50초',
+    '- 11/26 6단계: 1/2, 평균 0.35초, 최고 0.30초',
+  ]);
+  assert.deepEqual(drillTrendLines([rec(t27, 'c', false, [])]), ['- 11/27 6단계: 0/1, 연결 기록 없음']);
+  assert.deepEqual(drillTrendLines([]), ['- 없음']);
+  assert.equal(drillTrendLines(res, 1).length, 1);
+  assert.equal(FAIL_LABELS.wrong, '반대쪽');
+});
+
+test('exportMarkdown: drill section and open stages', () => {
+  const s = createStore(mem());
+  const rec = (ok, fail) => ({ t: 1, sid: 'x', stage: 6, mode: 'drill', ok, lines: 1, conn: ok ? [400] : [], ...(fail ? { fail } : {}) });
+  for (let i = 0; i < 3; i++) s.addResult(rec(false, 'wrong'));
+  for (let i = 0; i < 2; i++) s.addResult(rec(false, 'early'));
+  s.addResult(rec(true));
+  const md = s.exportMarkdown('2026-11-27');
+  assert.ok(md.includes('## 막고 찌르기'));
+  assert.ok(md.includes('- 6단계 옆으로 쳐내고 찌르기: 성공 1/6, 평균 연결 0.40초, 실패: 반대쪽 3 · 너무 일찍 2'));
+  assert.ok(md.includes('## 열린 스테이지\n\n- 1, 6\n'));
+  const none = createStore(mem()).exportMarkdown('2026-11-27');
+  assert.ok(none.includes('## 막고 찌르기\n\n- 기록 없음'));
 });

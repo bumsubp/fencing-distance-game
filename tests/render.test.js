@@ -8,11 +8,18 @@ import { poseAngles, fencerScale } from '../app/src/render/fencer.js';
 import { coachDistances, bandRects, guideRects, BAND_COLORS, sideLayout, chordForOverlap, fitView } from '../app/src/render/side.js';
 import { flinchCm } from '../app/src/render/fx.js';
 import { povScale, drawPov } from '../app/src/render/pov.js';
+import { drillPovArgs, drawDrill } from '../app/src/render/drill.js';
+import { DRILLS } from '../app/src/drills.js';
 
 const D = DEFAULTS.distances;
 const rig = solveRig(scaleBody(121), D);
 const coachRig = solveRig(scaleBody(180), coachDistances(D));
 const near = (a, b, tol, msg) => assert.ok(Math.abs(a - b) <= tol, `${msg}: ${a} vs ${b} (±${tol})`);
+// shared Proxy canvas stub: any method is a no-op, create* return gradient-like objects
+const stubCtx = () => new Proxy({ canvas: { width: 1040, height: 600 } }, {
+  get: (o, k) => (k in o ? o[k] : k.startsWith('create') ? () => ({ addColorStop() {} }) : () => {}),
+  set: (o, k, v) => ((o[k] = v), true),
+});
 const hypot = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
 
 test('coachDistances scales defaults by 180/121 to strictly increasing integers', () => {
@@ -162,10 +169,7 @@ test('povScale: coach shrinks as the mapped gap grows, 36% of H at ext', () => {
 });
 
 test('drawPov bend matches the side view for the same round (lunge at 172)', () => {
-  const ctx = new Proxy({ canvas: { width: 1040, height: 600 } }, {
-    get: (o, k) => (k in o ? o[k] : k.startsWith('create') ? () => ({ addColorStop() {} }) : () => {}),
-    set: (o, k, v) => ((o[k] = v), true),
-  });
+  const ctx = stubCtx();
   const hit = judgeAttack('lunge', 172, D);
   const out = drawPov(ctx, { rig, coachRig, distances: D, d: 172, hit, choice: 'lunge' });
   const side = sideLayout({ rig, coachRig, d: 172, pose: rig.keyframes.lunge, hit });
@@ -190,4 +194,62 @@ test('guideRects: the line meets the guard toe exactly at coach reach', () => {
   const r = guideRects(rig, 195, g);
   assert.ok(r.wait.x0 < r.wait.x1 && r.wait.x1 === r.lineX);
   assert.ok(r.wait.x0 <= rig.guardToeX && rig.guardToeX <= r.wait.x1, 'd inside [reach, wait] puts the toe in the band');
+});
+
+const f0 = { coachLine: null, coachAct: null, coachK: 0, parry: null, parryAge: null, riposteK: 0, deflected: false, parriedByCoach: false, red: false, green: false, clashAge: null };
+
+test('drillPovArgs: line sets the aim side, parries move the guard, the lunge closes the gap', () => {
+  const st = { rig, coachRig, distances: D, drillDef: DRILLS[0] };
+  assert.equal(drillPovArgs(st, f0).d, D.adv1);
+  assert.ok(drillPovArgs(st, { ...f0, coachLine: 'inside', coachAct: 'lunge', coachK: 0.5 }).coachAim[0] < 0);
+  assert.ok(drillPovArgs(st, { ...f0, coachLine: 'outside', coachAct: 'lunge', coachK: 0.5 }).coachAim[0] > 0);
+  assert.equal(drillPovArgs(st, { ...f0, coachLine: 'inside', coachAct: 'lunge', coachK: 1 }).d, D.ext);
+  const gx = (parry, parryAge) => drillPovArgs(st, { ...f0, parry, parryAge }).guard;
+  assert.ok(gx('quarte', 300)[0] < 40 && gx('sixte', 300)[0] > 40);
+  assert.notDeepEqual(gx('circleSixte', 90), gx('sixte', 300));
+  assert.deepEqual(gx('circleSixte', 180), gx('sixte', 300));
+});
+
+test('drillPovArgs: deflected aim misses the chest, riposte reaches and lights, coach parry has no hit', () => {
+  const st = { rig, coachRig, distances: D, drillDef: DRILLS[0] };
+  const hitAim = (line) => drillPovArgs(st, { ...f0, coachLine: line, coachAct: 'lunge', coachK: 1 }).coachAim;
+  for (const line of ['inside', 'outside']) {
+    const a = drillPovArgs(st, { ...f0, coachLine: line, coachAct: 'lunge', coachK: 0.6, deflected: true, parry: 'sixte', parryAge: 400 }).coachAim;
+    assert.ok(Math.abs(a[0]) > Math.abs(hitAim(line)[0]) + 20, `${line} pushed wide`);
+    assert.equal(Math.sign(a[0]), Math.sign(hitAim(line)[0]));
+  }
+  const r = drillPovArgs(st, { ...f0, parry: 'sixte', parryAge: 500, deflected: true, coachLine: 'outside', coachAct: 'lunge', coachK: 1, riposteK: 0.5 });
+  near(r.reach, 0.9 * rig.reaches.ext, 1e-9, 'reach');
+  assert.equal(r.hit, null);
+  assert.deepEqual(drillPovArgs(st, { ...f0, red: true, riposteK: 1 }).hit, { result: 'touch', overlapVis: 8 });
+  const pb = drillPovArgs(st, { ...f0, parry: 'quarte', parryAge: 900, parriedByCoach: true, clashAge: 300, red: false });
+  assert.equal(pb.hit, null);
+  assert.notDeepEqual(pb.guard, drillPovArgs(st, { ...f0, parry: 'quarte', parryAge: 900 }).guard);
+});
+
+test('drawDrill runs for idle, parry, riposte touch and coach hit frames; drawPov defaults unchanged', () => {
+  const st = { rig, coachRig, distances: D, drillDef: DRILLS[0] };
+  const frames = [
+    f0,
+    { ...f0, coachLine: 'inside', coachAct: 'lunge', coachK: 0.8, deflected: true, parry: 'quarte', parryAge: 40, clashAge: 40 },
+    { ...f0, coachLine: 'outside', coachAct: 'lunge', coachK: 1, deflected: true, parry: 'sixte', parryAge: 400, riposteK: 1, red: true, clashAge: 400 },
+    { ...f0, coachLine: 'inside', coachAct: 'lunge', coachK: 1, green: true },
+  ];
+  for (const f of frames) {
+    const out = drawDrill(stubCtx(), st, f);
+    assert.ok(out.tipPx.every(Number.isFinite), JSON.stringify(out.tipPx));
+  }
+  const a = drawPov(stubCtx(), { rig, coachRig, distances: D, d: 172 });
+  const b = drawPov(stubCtx(), { rig, coachRig, distances: D, d: 172, coachAim: [14, 90, 10], guard: [40, 70] });
+  assert.deepEqual(a, b);
+});
+
+test('coach riposte frames keep the coach lunged: d = ext and the same pose as a full lunge', () => {
+  const st = { rig, coachRig, distances: D, drillDef: DRILLS[2] };
+  const full = drillPovArgs(st, { ...f0, coachLine: 'inside', coachAct: 'lunge', coachK: 1 });
+  for (const coachK of [0, 0.5]) {
+    const r = drillPovArgs(st, { ...f0, coachLine: 'inside', coachAct: 'riposte', coachK });
+    assert.equal(r.d, D.ext);
+    assert.deepEqual(r.coachPose, full.coachPose);
+  }
 });

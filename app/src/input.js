@@ -1,7 +1,7 @@
 // Keyboard + on-screen button input, queued with the event's own timeStamp.
 // Timing is judged from event.timeStamp (same clock as performance.now()), never from frames.
 
-const KEYS = { 1: 'ext', 2: 'lunge', 3: 'adv1', 4: 'adv2', ArrowLeft: 'left', ArrowRight: 'right', Enter: 'attack', ' ': 'measure', m: 'measure', M: 'measure' };
+const KEYS = { 1: 'ext', 2: 'lunge', 3: 'adv1', 4: 'adv2', ArrowLeft: 'left', ArrowRight: 'right', ArrowDown: 'circle', Enter: 'attack', ' ': 'measure', m: 'measure', M: 'measure' };
 const ACTIONS = new Set(Object.values(KEYS));
 
 /**
@@ -16,7 +16,7 @@ const isTyping = (t) => !!t && (/^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName || ''
 const isVisibleControl = (t) => !!t && /^(BUTTON|A)$/.test(t.tagName || '')
   && !(typeof t.closest === 'function' && t.closest('[hidden]'));
 
-export function createInput(target, { isBlocked = () => false } = {}) {
+export function createInput(target, { isBlocked = () => false, isPlaying = () => true } = {}) {
   const queue = [];
 
   const onKey = (e) => {
@@ -26,6 +26,7 @@ export function createInput(target, { isBlocked = () => false } = {}) {
     // Enter keeps activating a focused, visible menu button; on anything else (the page, or a
     // button hidden when the stage started but still focused) it is only the attack key
     // (Space likewise keeps pressing a focused menu button; in play it is "재보기", measure)
+    if (action === 'circle' && !isPlaying()) return queue.push({ action, t: e.timeStamp }); // ArrowDown still scrolls the menu
     if ((action !== 'attack' && action !== 'measure') || !isVisibleControl(e.target)) e.preventDefault();
     queue.push({ action, t: e.timeStamp });
   };

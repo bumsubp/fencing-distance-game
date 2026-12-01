@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { DEFAULTS } from '../app/src/store.js';
-import { starsFor, nextUnlocks, setLock, bestFor, sessionRecords } from '../app/src/progress.js';
+import { starsFor, nextUnlocks, setLock, bestFor, sessionRecords, TRACKS, ALL_STAGES, MAX_STAGE, isOpen } from '../app/src/progress.js';
 
 const attack = (n, correctN, stage = 1, sid = 's') => Array.from({ length: n }, (_, i) => ({
   sid, stage, mode: 'attack', correct: 'lunge', choice: i < correctN ? 'lunge' : 'ext',
@@ -9,6 +9,8 @@ const attack = (n, correctN, stage = 1, sid = 's') => Array.from({ length: n }, 
 const defense = (n, ok, stage = 4, sid = 's') => Array.from({ length: n }, (_, i) => ({
   sid, stage, mode: 'defense', result: i < ok ? 'ontime' : 'late',
 }));
+
+const drill = (n, ok, stage = 6, sid = 's') => Array.from({ length: n }, (_, i) => ({ sid, stage, mode: 'drill', ok: i < ok, conn: [] }));
 
 test('starsFor: 1 star at 6, 2 at 8, 3 at 10', () => {
   assert.equal(starsFor(attack(10, 5)), 0);
@@ -33,8 +35,9 @@ test('parentLocks[2] blocks the unlock; 7/10 does not unlock', () => {
   assert.deepEqual(nextUnlocks(DEFAULTS, attack(10, 7)).unlocked, [1]);
 });
 
-test('no unlock past stage 5, no duplicates, empty records are a no-op', () => {
+test('no unlock past the end of a track, no duplicates, empty records are a no-op', () => {
   assert.deepEqual(nextUnlocks(DEFAULTS, defense(10, 10, 5)).unlocked, [1]);
+  assert.deepEqual(nextUnlocks({ ...DEFAULTS, unlocked: [1, 7, 8] }, drill(10, 10, 8)).unlocked, [1, 7, 8]);
   const s = { ...DEFAULTS, unlocked: [1, 2] };
   assert.deepEqual(nextUnlocks(s, attack(10, 9)).unlocked, [1, 2]);
   assert.deepEqual(nextUnlocks(DEFAULTS, []).unlocked, [1]);
@@ -67,4 +70,25 @@ test('a measured correct answer scores half in stars, unlocks and best', () => {
   assert.equal(starsFor(recs(10, 1)), 2, '9.5 is not 10');
   assert.equal(starsFor(recs(9, 4)), 1, '9 correct, 4 measured -> 7');
   assert.equal(bestFor(recs(9, 4), 3), 7);
+});
+
+test('tracks: 1-5 and 6-8; stage 6 open by default and lockable', () => {
+  assert.deepEqual(TRACKS, [[1, 2, 3, 4, 5], [6, 7, 8]]);
+  assert.equal(MAX_STAGE, 8);
+  assert.deepEqual(ALL_STAGES.filter((s) => isOpen(DEFAULTS, s)), [1, 6]);
+  const locked = setLock(DEFAULTS, 6, true);
+  assert.equal(isOpen(locked, 6), false);
+  assert.equal(isOpen(setLock(locked, 6, false), 6), true);
+  assert.equal(isOpen(setLock(DEFAULTS, 1, true), 1), true);
+});
+
+test('unlocks stay inside a track; drill records score by ok', () => {
+  const s = { ...DEFAULTS, unlocked: [1, 2, 3, 4, 5] };
+  assert.deepEqual(nextUnlocks(s, attack(10, 10, 5)).unlocked, [1, 2, 3, 4, 5], '5 does not open 6 or 7');
+  assert.deepEqual(nextUnlocks(DEFAULTS, drill(10, 8, 6)).unlocked, [1, 7]);
+  assert.deepEqual(nextUnlocks({ ...DEFAULTS, unlocked: [1, 7] }, drill(10, 8, 7)).unlocked, [1, 7, 8]);
+  assert.deepEqual(nextUnlocks({ ...DEFAULTS, unlocked: [1, 7, 8] }, drill(10, 10, 8)).unlocked, [1, 7, 8]);
+  assert.deepEqual(nextUnlocks({ ...DEFAULTS, parentLocks: { 7: true } }, drill(10, 9, 6)).unlocked, [1]);
+  assert.equal(starsFor(drill(10, 8)), 2);
+  assert.equal(bestFor(drill(10, 7), 6), 7);
 });

@@ -23,6 +23,9 @@ import { pickAttackDistance, defenseScript } from './coach.js';
 import { DEFAULTS } from './store.js';
 import { coachDistances } from './render/side.js';
 import { flinchCm } from './render/fx.js';
+import { DRILLS } from './drills.js';
+import { tierFor, createDrillRound, drillAdvance, drillPress, drillBanner, drillFrame } from './drill.js';
+import { bestFor, starsForCount } from './progress.js';
 
 export const ROUNDS = 10;
 export const READY_MS = 800;
@@ -56,6 +59,12 @@ export const STAGES = {
   4: { view: 'side', bands: false, mode: 'defense', limitMs: null, hints: true, guide: true },
   5: { view: 'pov', bands: false, mode: 'defense', limitMs: null },
 };
+for (const d of DRILLS) STAGES[d.stage] = { view: 'pov', bands: false, mode: 'drill', limitMs: null };
+
+/** Drill mode (stages 6-8): left/right/down/Enter are the parries and the riposte; the engine judges. */
+export const DRILL_KEYS = { left: 'quarte', right: 'sixte', circle: 'circleSixte', attack: 'riposte' };
+/** After a drill round's contact, how long the act phase holds (the lamp and banner stay up). */
+export const DRILL_HOLD_MS = 600;
 
 const BANNERS = { touch: '투셰!', jam: '너무 가까워!', short: '조금 멀어!' };
 const FAR_BANNER = '멀어!'; // short by more than SHORT_SLIGHT_CM
@@ -160,7 +169,19 @@ function progressAt(timeline, contactMs, actMs, e) {
   return Math.max(0, 1 - (e - (actMs - recoveryMs)) / recoveryMs);
 }
 
+/** Drill frame at time t: the engine's pose fields plus the banner (from contact) and contactAge. */
+function drillFrameAt(state, t) {
+  const s = state.startAt == null ? 0 : t - state.startAt;
+  const o = state.drill.outcome;
+  return {
+    ...drillFrame(state.drill, s),
+    banner: o && s >= o.contactS ? state.banner : null,
+    contactAge: o ? s - o.contactS : null,
+  };
+}
+
 export function frameAt(state, t) {
+  if (state.cfg && state.cfg.mode === 'drill' && state.drill) return drillFrameAt(state, t);
   if (state.cfg && state.cfg.mode === 'defense' && state.rig) return defenseFrameAt(state, t);
   const guard = state.rig ? state.rig.keyframes.guard : null;
   const idle = { pose: guard, progress: 0, hit: null, coachShift: 0, red: false, banner: null, contactAge: null, measuring: null };
@@ -347,6 +368,7 @@ export function createGame({ store, rand, now = Date.now }) {
       timeline: null, actAt: null, contactMs: 0, actMs: 0, resultAt: null,
     });
     if (state.cfg.mode === 'defense') newDefenseRound();
+    else if (state.cfg.mode === 'drill') newDrillRound();
     else state.d = pickAttackDistance(rand, state.distances);
   }
 
@@ -357,11 +379,20 @@ export function createGame({ store, rand, now = Date.now }) {
     });
   }
 
+  function newDrillRound() {
+    Object.assign(state, { drill: createDrillRound(state.drillDef, state.tier, rand), startAt: null });
+  }
+
   function start(stage) {
     const cfg = STAGES[stage];
     if (!cfg) throw new Error(`unknown stage: ${stage}`);
     const settings = store.loadSettings();
     state = { stage, sid: `${now()}.${++sessionSeq}`, cfg, round: 0, correctCount: 0, measuredCount: 0, score: 0, summary: null, nickname: settings.nickname, ...buildRigs(settings) };
+    if (cfg.mode === 'drill') {
+      state.drillDef = DRILLS.find((d) => d.stage === stage);
+      state.tier = tierFor(starsForCount(bestFor(store.results(), stage) ?? 0));
+      state.conns = [];
+    }
     beginRound(null); // anchored by the first tick
     lastTick = null;
   }
@@ -495,8 +526,34 @@ export function createGame({ store, rand, now = Date.now }) {
     state.moves.push({ s, dir, end: s + MOVE_MS });
   }
 
+  // ---- drill ----
+
+  /** A drill round ended with outcome o: record it and play the contact (or the failed hit). */
+  function drillDone(o) {
+    const record = { t: now(), sid: state.sid, stage: state.stage, mode: 'drill', ok: o.ok, lines: state.drill.lines, conn: o.conn };
+    if (!o.ok) { record.fail = o.fail; record.step = o.step; }
+    store.addResult(record);
+    state.conns.push(...o.conn);
+    if (o.ok) { state.correctCount++; state.score++; }
+    Object.assign(state, {
+      phase: 'act', actAt: state.startAt + o.s, actMs: o.contactS - o.s + DRILL_HOLD_MS, banner: drillBanner(o),
+    });
+  }
+
+  function handleDrill(ev) {
+    if (state.phase !== 'decide' || state.startAt === null || ev.t < state.startAt) return;
+    const act = DRILL_KEYS[ev.action];
+    if (!act) return;
+    const o = drillPress(state.drill, act, ev.t - state.startAt);
+    if (o) drillDone(o);
+  }
+
   function handle(ev) {
     if (hidden) return;
+    if (state.cfg && state.cfg.mode === 'drill') {
+      handleDrill(ev);
+      return;
+    }
     if (state.cfg && state.cfg.mode === 'defense') {
       handleDefense(ev);
       return;
@@ -511,16 +568,17 @@ export function createGame({ store, rand, now = Date.now }) {
     else resolve(ev.action, ev.t);
   }
 
-  /** Void the live defense round: no record, a new script, back to ready (from readyAt). */
-  function voidDefenseRound(readyAt) {
+  /** Void the live defense/drill round: no record, a new script, back to ready (from readyAt). */
+  function voidLiveRound(readyAt) {
     Object.assign(state, { phase: 'ready', readyAt, decideAt: null, deadline: Infinity });
-    newDefenseRound();
+    if (state.cfg.mode === 'drill') newDrillRound();
+    else newDefenseRound();
   }
 
   function tick(t) {
     if (hidden) return;
     if (lastTick !== null && t - lastTick > MAX_TICK_GAP_MS) {
-      if (state.cfg?.mode === 'defense' && state.phase === 'decide') voidDefenseRound(t);
+      if (state.cfg?.mode && state.cfg.mode !== 'attack' && state.phase === 'decide') voidLiveRound(t);
       else rebase(t - lastTick);
     }
     lastTick = lastTick === null ? t : Math.max(lastTick, t);
@@ -530,7 +588,11 @@ export function createGame({ store, rand, now = Date.now }) {
         state.phase = 'decide';
         state.decideAt = state.readyAt + READY_MS;
         state.deadline = state.cfg.limitMs ? state.decideAt + state.cfg.limitMs : Infinity;
-        if (state.cfg.mode === 'defense') state.startAt = state.decideAt;
+        if (state.cfg.mode !== 'attack') state.startAt = state.decideAt;
+      } else if (state.phase === 'decide' && state.cfg.mode === 'drill') {
+        const o = drillAdvance(state.drill, t - state.startAt);
+        if (!o) return;
+        drillDone(o);
       } else if (state.phase === 'decide' && state.cfg.mode === 'defense') {
         const p = state.pendingLaunchS;
         if (p !== null && t >= state.startAt + p) {
@@ -549,6 +611,10 @@ export function createGame({ store, rand, now = Date.now }) {
         if (state.round >= ROUNDS) {
           state.phase = 'summary';
           state.summary = { correct: state.correctCount, total: ROUNDS, measured: state.measuredCount, score: state.score };
+          if (state.cfg.mode === 'drill') {
+            const c = state.conns;
+            state.summary.conn = c.length ? { avgMs: Math.round(c.reduce((a, x) => a + x, 0) / c.length), bestMs: Math.min(...c) } : null;
+          }
         } else {
           beginRound(state.resultAt + RESULT_MS);
         }
@@ -565,7 +631,7 @@ export function createGame({ store, rand, now = Date.now }) {
     if (hidden) {
       hiddenAt = t;
       if (state.phase === 'decide') {
-        if (state.cfg.mode === 'defense') voidDefenseRound(null); // voided: no record, a new script
+        if (state.cfg.mode !== 'attack') voidLiveRound(null); // voided: no record, a new script
         else Object.assign(state, { phase: 'ready', readyAt: null, decideAt: null, deadline: Infinity, measureAt: null });
       }
       return;

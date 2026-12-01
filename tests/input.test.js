@@ -29,7 +29,7 @@ test('keydown with repeat:true produces no action', () => {
 test('keys 1-4, arrows and Enter map to actions with t = timeStamp; poll drains', () => {
   const target = fakeTarget();
   const input = createInput(target);
-  const keys = [['1', 'ext'], ['2', 'lunge'], ['3', 'adv1'], ['4', 'adv2'], ['ArrowLeft', 'left'], ['ArrowRight', 'right'], ['Enter', 'attack']];
+  const keys = [['1', 'ext'], ['2', 'lunge'], ['3', 'adv1'], ['4', 'adv2'], ['ArrowLeft', 'left'], ['ArrowRight', 'right'], ['ArrowDown', 'circle'], ['Enter', 'attack']];
   keys.forEach(([key], i) => target.dispatch('keydown', { key, repeat: false, timeStamp: 100 + i }));
   target.dispatch('keydown', { key: 'x', repeat: false, timeStamp: 200 });
   assert.deepEqual(input.poll(), keys.map(([, action], i) => ({ action, t: 100 + i })));
@@ -97,4 +97,14 @@ test('Enter is the attack key: prevented on the page and on a hidden focused but
   let prevented = false;
   target.dispatch('keydown', { key: 'ArrowRight', timeStamp: 6, target: { tagName: 'BUTTON', closest: () => null }, preventDefault() { prevented = true; } });
   assert.equal(prevented, true, 'arrows are always prevented');
+});
+
+test('ArrowDown is preventDefault-ed only while a stage is playing (the menu keeps scrolling)', () => {
+  let playing = false;
+  const target = fakeTarget();
+  createInput(target, { isPlaying: () => playing });
+  const prevented = () => { let p = false; target.dispatch('keydown', { key: 'ArrowDown', repeat: false, timeStamp: 1, preventDefault() { p = true; } }); return p; };
+  assert.equal(prevented(), false);
+  playing = true;
+  assert.equal(prevented(), true);
 });

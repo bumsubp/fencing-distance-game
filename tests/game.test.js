@@ -1,10 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createGame, frameAt, defenseBanner, defenseHint, attackBanner, playerToeAt, distanceGuide, STAGES, ROUNDS, MAX_TICK_GAP_MS, MOVE_MS, MEASURE_MS, MEASURE_OUT_MS } from '../app/src/game.js';
+import { createGame, frameAt, defenseBanner, defenseHint, attackBanner, playerToeAt, distanceGuide, STAGES, ROUNDS, MAX_TICK_GAP_MS, MOVE_MS, MEASURE_MS, MEASURE_OUT_MS, DRILL_KEYS } from '../app/src/game.js';
 import { createStore, DEFAULTS } from '../app/src/store.js';
 import { rng, defenseScript } from '../app/src/coach.js';
 import { correctAction, idealLaunchT, idealBracketed, LUNGE_MS } from '../app/src/judge.js';
-import { starsFor } from '../app/src/progress.js';
+import { starsFor, nextUnlocks, sessionRecords } from '../app/src/progress.js';
+import { TIERS } from '../app/src/drill.js';
 
 const mem = () => {
   const m = new Map();
@@ -830,4 +831,132 @@ test('distanceGuide: a player who never moves stays in "wait" unless the coach h
     }
   }
   assert.ok(seen['home wait'] > 0 && seen['away far'] > 0, JSON.stringify(seen));
+});
+
+// ---- drill mode ----
+
+const parryKey = (a) => (a.line === 'inside' ? 'left' : 'right');
+
+/** One stage-6 round played perfectly (parry in the window, Enter `gap` ms later); returns the t of the Enter. */
+function playDrillRound(game, gap) {
+  const a = game.state.drill.attack, t0 = game.state.startAt;
+  game.handle({ action: parryKey(a), t: t0 + a.windowS + 10 });
+  game.handle({ action: 'attack', t: t0 + a.windowS + 10 + gap });
+  return t0 + a.windowS + 10 + gap;
+}
+
+test('drill stages come from the table', () => {
+  assert.deepEqual(Object.keys(STAGES).map(Number), [1, 2, 3, 4, 5, 6, 7, 8]);
+  for (const n of [6, 7, 8]) assert.deepEqual(STAGES[n], { view: 'pov', bands: false, mode: 'drill', limitMs: null });
+  assert.deepEqual(DRILL_KEYS, { left: 'quarte', right: 'sixte', circle: 'circleSixte', attack: 'riposte' });
+});
+
+test('stage 6 round: the right parry key, then Enter 240 ms later -> touch and a drill record', () => {
+  const { store, game } = setup();
+  toDecide(game, 6);
+  const R = game.state.drill, a = R.attack, t0 = game.state.startAt;
+  const key = a.line === 'inside' ? 'left' : 'right';
+  game.handle({ action: key, t: t0 + a.windowS + 10 });
+  game.handle({ action: 'attack', t: t0 + a.windowS + 250 });
+  assert.equal(game.state.phase, 'act');
+  assert.equal(game.state.banner, '투셰!\n탁-쿡 0.24초');
+  const [r] = store.results();
+  assert.deepEqual({ ...r, t: 0 }, { t: 0, sid: game.state.sid, stage: 6, mode: 'drill', ok: true, lines: R.lines, conn: [240] });
+  assert.equal(game.state.correctCount, 1);
+  assert.equal(game.state.score, 1);
+});
+
+test('a failed round records fail and step', () => {
+  const { store, game } = setup();
+  toDecide(game, 6);
+  const a = game.state.drill.attack, t0 = game.state.startAt;
+  const wrong = a.line === 'inside' ? 'right' : 'left';
+  game.handle({ action: wrong, t: t0 + a.windowS + 10 });
+  assert.equal(game.state.phase, 'act');
+  const [r] = store.results();
+  assert.equal(r.ok, false);
+  assert.equal(r.fail, 'wrong');
+  assert.equal(r.step, 1);
+  assert.equal(r.mode, 'drill');
+  assert.equal(game.state.correctCount, 0);
+});
+
+test('10 perfect stage 6 rounds: summary with connection stats, and 7 unlocks', () => {
+  const { store, game } = setup();
+  game.start(6);
+  let t = 0;
+  game.tick(t);
+  for (let i = 0; i < 10; i++) {
+    const target = game.state.readyAt + 800;
+    while (t < target) { t = Math.min(t + 16, target); game.tick(t); }
+    assert.equal(game.state.phase, 'decide');
+    t = playDrillRound(game, 200);
+    while (game.state.phase !== 'summary' && game.state.round === i) { t += 16; game.tick(t); }
+  }
+  assert.equal(game.state.phase, 'summary');
+  assert.equal(game.state.summary.correct, 10);
+  assert.deepEqual(game.state.summary.conn, { avgMs: 200, bestMs: 200 });
+  const sid = game.state.sid;
+  assert.ok(nextUnlocks(store.loadSettings(), sessionRecords(store.results(), sid)).unlocked.includes(7));
+});
+
+test('tier from the best stars on that stage', () => {
+  const storage = mem();
+  const seed = createStore(storage);
+  for (let i = 0; i < 10; i++) seed.addResult({ t: 1, sid: 'old', stage: 6, mode: 'drill', ok: true, lines: ['inside'], conn: [200] });
+  const { game } = setup(storage);
+  game.start(6);
+  assert.equal(game.state.tier, TIERS[2]);
+  game.start(7);
+  assert.equal(game.state.tier, TIERS[0]);
+});
+
+test('hiding the page mid-attack voids the drill round', () => {
+  const { store, game } = setup();
+  toDecide(game, 6);
+  const old = game.state.drill, t0 = game.state.startAt;
+  game.setHidden(true, t0 + old.attack.startS + 100);
+  assert.equal(game.state.phase, 'ready');
+  assert.equal(store.results().length, 0);
+  assert.notEqual(game.state.drill, old);
+  game.setHidden(false, t0 + 5000);
+  run(game, t0 + 5000, t0 + 5000 + old.attack.arriveS + 100);
+  assert.deepEqual(store.results().filter((r) => r.fail === 'late'), []);
+});
+
+test('a tick gap during a live drill round voids it', () => {
+  const { store, game } = setup();
+  toDecide(game, 6);
+  const old = game.state.drill;
+  game.tick(800 + MAX_TICK_GAP_MS + 100);
+  assert.equal(game.state.phase, 'ready');
+  assert.equal(store.results().length, 0);
+  assert.notEqual(game.state.drill, old);
+});
+
+test('a missed parry times out as late; frameAt shows the banner from contact', () => {
+  const { store, game } = setup();
+  toDecide(game, 6);
+  const a = game.state.drill.attack, t0 = game.state.startAt;
+  run(game, 800, t0 + a.arriveS + 20);
+  assert.equal(game.state.phase, 'act');
+  assert.equal(store.results()[0].fail, 'late');
+  assert.equal(frameAt(game.state, t0 + a.arriveS - 1).banner, null);
+  const after = frameAt(game.state, t0 + a.arriveS + 10);
+  assert.equal(after.banner, game.state.banner);
+  near(after.contactAge, 10, 0.001);
+  assert.equal(frameAt(game.state, t0 - 100).banner, null);
+});
+
+test('↓ is ignored in stages 4 and 6; ←/→ still move in stage 4', () => {
+  const { game } = setup();
+  toDecide(game, 4);
+  game.handle({ action: 'circle', t: game.state.startAt + 10 });
+  assert.deepEqual(game.state.moves, []);
+  game.handle({ action: 'right', t: game.state.startAt + 20 });
+  assert.equal(game.state.moves.length, 1);
+  toDecide(game, 6);
+  const a = game.state.drill.attack;
+  game.handle({ action: 'circle', t: game.state.startAt + a.windowS + 10 });
+  assert.equal(game.state.phase, 'decide');
 });

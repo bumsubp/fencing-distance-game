@@ -2,6 +2,8 @@
 // Every storage access is guarded: iPad Safari private mode throws on localStorage.
 
 import { ACTIONS, correctAction } from './judge.js';
+import { DRILLS } from './drills.js';
+import { ALL_STAGES, MAX_STAGE, isOpen } from './progress.js';
 
 export const DEFAULTS = {
   nickname: '선수',
@@ -20,7 +22,7 @@ const LABELS = { ext: '익스텐션', lunge: '런지', adv1: '전진1+런지', a
 const clone = (v) => JSON.parse(JSON.stringify(v));
 
 const isPlainObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
-const isUnlocked = (v) => Array.isArray(v) && v.every((n) => Number.isInteger(n) && n >= 1 && n <= 5);
+const isUnlocked = (v) => Array.isArray(v) && v.every((n) => Number.isInteger(n) && n >= 1 && n <= MAX_STAGE);
 
 function validate(s) {
   const nick = typeof s.nickname === 'string' ? s.nickname.trim() : '';
@@ -74,6 +76,47 @@ export function confusionLines(results, distances) {
     const [c, ch] = k.split('|');
     return `- ${LABELS[c]} 거리를 ${LABELS[ch] ?? ch}${ch === 'ext' ? '으로' : '로'} 고름 ×${n}`;
   });
+}
+
+export const FAIL_LABELS = { wrong: '반대쪽', form: '다른 막기', early: '너무 일찍', late: '늦음', enterFirst: '막기 먼저', pause: '멈칫' };
+
+const sec = (ms) => (ms / 1000).toFixed(2);
+const avg = (xs) => xs.reduce((a, b) => a + b, 0) / xs.length;
+
+/** One line per drill session (by sid), newest first, at most `limit`; ["- 없음"] when there are none. */
+export function drillTrendLines(results, limit = 8) {
+  const sessions = new Map();
+  for (const r of results) {
+    if (r.mode !== 'drill') continue;
+    if (!sessions.has(r.sid)) sessions.set(r.sid, []);
+    sessions.get(r.sid).push(r);
+  }
+  if (!sessions.size) return ['- 없음'];
+  return [...sessions.values()].reverse().slice(0, limit).map((recs) => {
+    const d = new Date(recs[0].t);
+    const ok = recs.filter((r) => r.ok === true).length;
+    const conn = recs.flatMap((r) => r.conn || []);
+    const head = `- ${d.getMonth() + 1}/${d.getDate()} ${recs[0].stage}단계: ${ok}/${recs.length}`;
+    return conn.length ? `${head}, 평균 ${sec(avg(conn))}초, 최고 ${sec(Math.min(...conn))}초` : `${head}, 연결 기록 없음`;
+  });
+}
+
+/** Per drill stage with records: "- 6단계 이름: 성공 14/20, 평균 연결 0.41초, 실패: 반대쪽 3 · 너무 일찍 2". */
+function drillExportLines(all) {
+  const lines = [];
+  for (const d of DRILLS) {
+    const recs = all.filter((r) => r.mode === 'drill' && r.stage === d.stage);
+    if (!recs.length) continue;
+    const ok = recs.filter((r) => r.ok === true).length;
+    const conn = recs.flatMap((r) => r.conn || []);
+    const fails = new Map();
+    for (const r of recs) if (r.fail) fails.set(r.fail, (fails.get(r.fail) || 0) + 1);
+    let line = `- ${d.stage}단계 ${d.name}: 성공 ${ok}/${recs.length}`;
+    if (conn.length) line += `, 평균 연결 ${sec(avg(conn))}초`;
+    if (fails.size) line += `, 실패: ${[...fails].sort((a, b) => b[1] - a[1]).map(([k, n]) => `${FAIL_LABELS[k] ?? k} ${n}`).join(' · ')}`;
+    lines.push(line);
+  }
+  return lines.length ? lines : ['- 기록 없음'];
 }
 
 export function createStore(storage) {
@@ -161,7 +204,9 @@ export function createStore(storage) {
       ? `- 평균 |deltaMs|: ${Math.round(deltas.reduce((a, b) => a + b, 0) / deltas.length)}ms (${deltas.length}회)`
       : '- 기록 없음');
 
-    lines.push('', '## 열린 스테이지', '', `- ${settings.unlocked.join(', ')}`, '');
+    lines.push('', '## 막고 찌르기', '', ...drillExportLines(all));
+
+    lines.push('', '## 열린 스테이지', '', `- ${ALL_STAGES.filter((s) => isOpen(settings, s)).join(', ')}`, '');
     return lines.join('\n');
   }
 
