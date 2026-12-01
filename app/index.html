@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="robots" content="noindex">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icons/icon-180.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="거리 게임">
+<meta name="theme-color" content="#111111">
+<title>거리 게임</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #111; overflow: hidden; touch-action: manipulation; font-family: system-ui, sans-serif; }
+  body { display: flex; flex-direction: column; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+  #game { display: block; flex: 1; min-height: 0; width: 100%; }
+  button { font: inherit; touch-action: manipulation; -webkit-tap-highlight-color: transparent; cursor: pointer; }
+  #bar { display: flex; gap: 8px; padding: 8px 8px calc(8px + env(safe-area-inset-bottom)); background: #0b0f14; }
+  #bar button { flex: 1; min-height: 64px; border: 0; border-radius: 12px; color: #fff; font-size: 20px; font-weight: 700;
+    text-shadow: 0 1px 3px rgba(0,0,0,.6); touch-action: none; }
+  #bar button:active { filter: brightness(1.25); transform: translateY(1px); }
+  .overlay { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
+    gap: 16px; background: rgba(17,24,32,.92); color: #e8edf2; }
+  .overlay h1 { margin: 0 0 8px; font-size: 40px; }
+  .overlay p { margin: 0; font-size: 28px; }
+  .overlay .row { display: flex; gap: 14px; flex-wrap: wrap; justify-content: center; }
+  #bar .def { background: #3b4b5e; }
+  #bar .pov { background: #3b4b5e; flex: 0.7; font-size: 18px; }
+  #bar [data-action=attack] { background: #c8382f; flex: 1.6; }
+  .overlay button { min-width: 150px; min-height: 64px; border: 0; border-radius: 14px; background: #2f6fd6; color: #fff;
+    font-size: 24px; font-weight: 700; }
+  .big-stars { font-size: 64px; color: #ffd24a; letter-spacing: 8px; }
+  .overlay .note { font-size: 26px; color: #9fe39f; min-height: 1.2em; }
+  .overlay .hello { font-size: 26px; color: #b8c4d0; }
+  .overlay .hint { font-size: 18px; color: #7f8da0; }
+  .stages { display: flex; flex-wrap: wrap; gap: 16px; justify-content: center; max-width: 1000px; padding: 0 16px; }
+  .overlay .stage { display: flex; flex-direction: column; align-items: center; gap: 6px; width: 290px; min-height: 150px;
+    padding: 14px 10px; background: #2f6fd6; }
+  .stage .num { font-size: 30px; }
+  .stage .mode { font-size: 20px; font-weight: 500; opacity: .9; }
+  .stage .stars { font-size: 34px; color: #ffd24a; letter-spacing: 4px; }
+  .stage .best { font-size: 18px; font-weight: 500; }
+  .overlay .stage.locked { background: #2b3441; color: #7f8da0; cursor: default; }
+  .gear { position: absolute; top: 14px; right: 14px; width: 64px; height: 64px; min-width: 0 !important; padding: 0;
+    border-radius: 50% !important; background: #1d2733 !important; color: #8fa0b3; font-size: 30px; }
+  .gear svg { position: absolute; inset: 0; width: 100%; height: 100%; transform: rotate(-90deg); pointer-events: none; }
+  .gear circle { fill: none; stroke-width: 3; }
+  .gear .ring-bg { stroke: #2f3b4a; }
+  .gear .ring { stroke: #ffd24a; stroke-dasharray: 119.4; stroke-dashoffset: 119.4; }
+  .gear.holding .ring { stroke-dashoffset: 0; transition: stroke-dashoffset 2s linear; }
+  .gear span { pointer-events: none; }
+  .parent { overflow-y: auto; justify-content: flex-start; padding: 16px 0 0; background: #111820; }
+  .parent .card { width: min(720px, 94vw); display: flex; flex-direction: column; gap: 10px; }
+  .parent h2 { margin: 0; font-size: 34px; }
+  .parent h3 { margin: 10px 0 0; font-size: 20px; color: #b8c4d0; }
+  .parent .field { display: flex; align-items: center; gap: 12px; font-size: 22px; }
+  .parent .field span { width: 130px; }
+  .parent .grid2 { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px 24px; }
+  .parent .grid2 .field span { width: 130px; white-space: nowrap; font-size: 20px; }
+  .parent .row { position: sticky; bottom: 0; padding: 10px 0 14px; background: #111820; }
+  .parent .field em { color: #7f8da0; font-style: normal; }
+  .parent input { flex: 1; min-width: 0; height: 52px; padding: 0 12px; font-size: 24px; border-radius: 10px;
+    border: 2px solid #3b4b5e; background: #0b0f14; color: #e8edf2; }
+  .parent .locks { display: flex; flex-wrap: wrap; gap: 10px; }
+  .overlay .parent .toggle, .parent .toggle { min-width: 0; flex: 1 1 320px; background: #2b3441; font-size: 20px; }
+  .parent .toggle.on { background: #2e7d4f; }
+  .parent .weak { margin: 0; padding: 12px; font: 18px/1.5 system-ui, sans-serif; white-space: pre-wrap; background: #0b0f14; border-radius: 10px; }
+  .parent .error { margin: 0; min-height: 1.3em; font-weight: 700; font-size: 22px; color: #ff8a80; }
+  .parent .ok:empty { display: none; }
+  .parent .ok { margin: 0; font-size: 20px; color: #9fe39f; }
+  .parent .row { justify-content: flex-start; }
+  .parent .row .primary { background: #2e7d4f; }
+  #rotate { z-index: 1000; background: #111820; text-align: center; }
+  #rotate p { font-size: 36px; font-weight: 700; }
+  #rotate .icon { font-size: 96px; }
+  /* small and out of the way: top-left, far from the action bar; tap only (no keyboard focus) */
+  .quit { position: fixed; top: calc(10px + env(safe-area-inset-top)); left: calc(10px + env(safe-area-inset-left));
+    min-height: 40px; padding: 0 14px; border: 1px solid #3b4b5e; border-radius: 10px; background: rgba(11,15,20,.75);
+    color: #8fa0b3; font-size: 16px; font-weight: 600; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<canvas id="game"></canvas>
+<button id="quit" class="quit" type="button" tabindex="-1" aria-label="그만하고 메뉴로" hidden>그만</button>
+<div id="bar" hidden>
+  <button data-action="ext">1 익스텐션</button>
+  <button data-action="lunge">2 런지</button>
+  <button data-action="adv1">3 전진1+런지</button>
+  <button data-action="adv2">4 전진2+런지</button>
+  <button data-action="measure" class="pov">재보기</button>
+  <button data-action="left" class="def">← 뒤로</button>
+  <button data-action="attack" class="def">공격! (Enter)</button>
+  <button data-action="right" class="def">앞으로 →</button>
+</div>
+<div id="menu" class="overlay"></div>
+<div id="parent" class="overlay parent" hidden></div>
+<div id="summary" class="overlay" hidden>
+  <h1 id="summary-title"></h1>
+  <p id="summary-text"></p>
+  <p id="summary-stars" class="big-stars"></p>
+  <p id="summary-note" class="note"></p>
+  <div class="row">
+    <button id="again">다시</button>
+    <button id="to-menu">메뉴</button>
+  </div>
+</div>
+<div id="rotate" class="overlay" hidden>
+  <div class="icon">&#x1F4F1;</div>
+  <p>iPad를 가로로 돌려주세요</p>
+</div>
+<script type="module" src="src/main.js"></script>
+</body>
+</html>

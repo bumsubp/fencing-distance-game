@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="robots" content="noindex">
+<title>side view harness</title>
+<style>html, body { margin: 0; background: #141a22; } canvas { display: block; }</style>
+</head>
+<body>
+<canvas id="c" width="1040" height="600"></canvas>
+<script type="module">
+// Dev harness. ?state=guard|touch|short|jam|adv1mid  ?frame=<keyframe>  ?view=pov  ?bones=1  ?bands=1 (pov) / ?bands=0 (side)  ?d=172  ?t=<ms after hit, default 300>
+import { scaleBody } from '../src/body.js';
+import { solveRig } from '../src/pose.js';
+import { judgeAttack } from '../src/judge.js';
+import { DEFAULTS } from '../src/store.js';
+import { drawSide, coachDistances, fitView } from '../src/render/side.js';
+import { drawFencer, poseAngles, PAL_PLAYER } from '../src/render/fencer.js';
+import { hitFx, flinchCm } from '../src/render/fx.js';
+import { drawPov } from '../src/render/pov.js';
+import { drawLamps, drawBanner } from '../src/render/hud.js';
+
+const q = new URLSearchParams(location.search);
+const stateName = q.get('state') || 'guard';
+const frame = q.get('frame');
+const bones = q.get('bones') === '1';
+const d = Number(q.get('d') || 172);
+const t = Number(q.get('t') ?? 300);
+const distances = DEFAULTS.distances;
+const rig = solveRig(scaleBody(DEFAULTS.height), distances);
+const coachRig = solveRig(scaleBody(180), coachDistances(distances, DEFAULTS.height));
+const ctx = document.getElementById('c').getContext('2d');
+const base = { rig, coachRig, distances, d, showBands: q.get('bands') !== '0', bones };
+
+const STATES = {
+  guard: { pose: 'guard' },
+  touch: { pose: 'lunge', choice: 'lunge', banner: '투셰!' },
+  short: { pose: 'ext', choice: 'ext' },
+  jam: { pose: 'adv1Lunge', choice: 'adv1', banner: '너무 가까워!' },
+};
+
+function angleLines(p) {
+  const a = poseAngles(p);
+  return [`앞무릎 ${Math.round(a.frontKnee)}°  뒷무릎 ${Math.round(a.backKnee)}°`,
+    `앞정강이 ${a.frontShin.toFixed(1)}°  엉덩이 ${a.hipY.toFixed(1)}cm  보폭 ${a.stance.toFixed(1)}cm`];
+}
+
+// Player-only panels for checking advance frames, with the guard as a faint ghost.
+function drawPanels(names) {
+  const W = ctx.canvas.width, H = ctx.canvas.height, n = names.length, pw = W / n;
+  ctx.fillStyle = '#1d2733'; ctx.fillRect(0, 0, W, H);
+  const S = 2.1, OY = H - 60;
+  ctx.fillStyle = '#cfd6dd'; ctx.fillRect(0, OY, W, H - OY);
+  names.forEach((name, i) => {
+    const p = rig.keyframes[name];
+    if (!p) throw new Error(`unknown keyframe ${name}`);
+    const view = { S, OX: i * pw + pw * 0.35, OY };
+    ctx.save(); ctx.beginPath(); ctx.rect(i * pw, 0, pw, H); ctx.clip();
+    ctx.globalAlpha = 0.25;
+    drawFencer(ctx, view, rig.keyframes.guard, PAL_PLAYER, { bladeLen: rig.bladeLen });
+    ctx.globalAlpha = 1;
+    drawFencer(ctx, view, p, PAL_PLAYER, { bones: true, bladeLen: rig.bladeLen });
+    ctx.fillStyle = '#fff'; ctx.font = 'bold 15px system-ui'; ctx.fillText(name, i * pw + 12, 24);
+    ctx.font = '13px system-ui';
+    angleLines(p).forEach((s, j) => ctx.fillText(s, i * pw + 12, 44 + 18 * j));
+    ctx.restore();
+    if (i > 0) { ctx.fillStyle = '#556'; ctx.fillRect(i * pw, 0, 1, OY); }
+  });
+}
+
+if (stateName === 'adv1mid') {
+  drawPanels(['adv1Lift', 'adv1Up', 'adv1Down']);
+} else if (frame) {
+  drawPanels([frame]);
+} else {
+  const st = STATES[stateName];
+  if (!st) throw new Error(`unknown state ${stateName}`);
+  const hit = st.choice ? judgeAttack(st.choice, d, distances) : null;
+  const touched = hit && (hit.result === 'touch' || hit.result === 'jam');
+  const coachShift = hit && hit.result === 'touch' ? flinchCm(t) : 0;
+  if (q.get('view') === 'pov') {
+    const out = drawPov(ctx, { ...base, showBands: q.get('bands') === '1', hit, choice: st.choice, coachShift });
+    drawLamps(ctx, { red: hit?.result === 'touch', green: false, nickname: DEFAULTS.nickname });
+    if (touched) hitFx(ctx, out.tipPx, t);
+    drawBanner(ctx, hit?.result === stateName ? st.banner : null);
+    document.title = `coachPx=${out.coachPx.toFixed(1)} bend=${out.bendDeg.toFixed(1)}`;
+  } else {
+    const view = fitView(ctx.canvas.width, ctx.canvas.height, base);
+    const out = drawSide(ctx, { ...base, view, pose: rig.keyframes[st.pose], hit, coachShift });
+    drawLamps(ctx, { red: hit?.result === 'touch', green: false, nickname: DEFAULTS.nickname });
+    if (touched) hitFx(ctx, out.tipPx, t);
+    drawBanner(ctx, hit?.result === stateName ? st.banner : null);
+    if (bones && hit) {
+      ctx.fillStyle = '#fff'; ctx.font = '13px system-ui';
+      ctx.fillText(`판정 ${hit.result}  overlapVis ${hit.overlapVis.toFixed(1)}cm  선수이동 ${out.layout.playerX.toFixed(1)}cm`, 12, 58);
+    }
+  }
+}
+</script>
+</body>
+</html>

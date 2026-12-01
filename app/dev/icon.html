@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="robots" content="noindex">
+<title>icon</title>
+<style>html, body { margin: 0; background: #000; } canvas { display: block; }</style>
+</head>
+<body>
+<canvas id="c" width="512" height="512"></canvas>
+<script type="module">
+// Draws the app icon from the game's own fencer renderer (guard pose). ?size=192 scales the canvas.
+// Export: tools/make-icons.sh screenshots this page at 512 / 192 / 180.
+import { scaleBody } from '../src/body.js';
+import { solveRig } from '../src/pose.js';
+import { DEFAULTS } from '../src/store.js';
+import { drawFencer, PAL_PLAYER } from '../src/render/fencer.js';
+
+const q = new URLSearchParams(location.search);
+const size = Number(q.get('size') || 512);
+const c = document.getElementById('c');
+c.width = c.height = size;
+const ctx = c.getContext('2d');
+const k = size / 512;
+const rig = solveRig(scaleBody(DEFAULTS.height), DEFAULTS.distances);
+const guard = rig.keyframes.guard;
+
+ctx.fillStyle = '#1d2733'; ctx.fillRect(0, 0, size, size);
+const floorY = 392 * k;
+ctx.fillStyle = '#cfd6dd'; ctx.fillRect(0, floorY, size, size - floorY);
+ctx.fillStyle = '#c8382f'; ctx.fillRect(0, floorY, size, 6 * k);
+
+const S = 2.4 * k; // px per cm; figure kept inside the central 80% (maskable safe zone)
+const view = { S, OX: 212 * k, OY: floorY };
+drawFencer(ctx, view, guard, PAL_PLAYER, { bladeLen: rig.bladeLen });
+</script>
+</body>
+</html>
